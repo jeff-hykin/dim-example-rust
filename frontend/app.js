@@ -240,15 +240,9 @@ function TalkToDesktop() {
     )
 }
 
-// ── 7: RPCs (dimos.yaml: @dimos-gateway GET /active/modules lists them, zenoh `dimos/rpc/**` finds and calls them); listing is safe, calling only on a click ──
-/** Each running instance's RPC address (it serves `dimos/rpc/<address>/<method>`), by the gateway's id for it. */
-async function rpcAddresses() {
-    // the run's Coordinator lists each instance as [class, qualified path, RPC names, address, instance name]
-    const instances = await app.call("Coordinator.list_modules")
-    // the gateway's id: a namespaced instance's name with `/` as `:`, else its name lowercased
-    const gatewayId = (name) => (name.includes("/") ? name.replaceAll("/", ":") : name.toLowerCase())
-    return new Map(instances.map(([, , , address, name]) => [gatewayId(name || address), address]))
-}
+// ── 7: RPCs (dimos.yaml: @dimos-gateway GET /active/modules lists them, zenoh `dimos/rpc/**` calls them); listing is safe, calling only on a click ──
+/** A listed instance's name for app.call(): the gateway's id `robot0:go2connection` is `robot0/go2connection`; an un-namespaced one's is its class. */
+const instanceName = (module) => (module.id.includes(":") ? module.id.replaceAll(":", "/") : module.class)
 
 function Rpcs() {
     const [rpcs, setRpcs] = useState([])
@@ -257,10 +251,10 @@ function Rpcs() {
     const [args, setArgs] = useState("{}")
     const [result, setResult] = useState(undefined)
     useEffect(() => {
-        Promise.all([json("../../gateways/dimos/active/modules"), rpcAddresses()]).then(
-            ([{ modules }, addresses]) => {
+        json("../../gateways/dimos/active/modules").then(
+            ({ modules }) => {
                 // each running module instance's RPCs; `rpc` (module.name) names one in the picker, `call` is what app.call() takes
-                const all = modules.flatMap(({ id, rpcs }) => rpcs.map((rpc) => ({ ...rpc, rpc: `${id}.${rpc.name}`, call: `${addresses.get(id)}.${rpc.name}` })))
+                const all = modules.flatMap((module) => module.rpcs.map((rpc) => ({ ...rpc, rpc: `${module.id}.${rpc.name}`, call: `${instanceName(module)}.${rpc.name}` })))
                 setRpcs(all)
                 setChosen(all[0]?.rpc ?? null)
             },
@@ -276,7 +270,7 @@ function Rpcs() {
     }
     return h(
         Section,
-        { title: "7 · Call an RPC", note: "`GET /gateways/dimos/active/modules` lists the running blueprint's modules and their RPCs (skills have skill: true); `app.call(\"<address>.<method>\", kwargs)` calls one over zenoh as modules call each other, at the address the run's `Coordinator.list_modules` gives (only when you click: an RPC can move the robot)" },
+        { title: "7 · Call an RPC", note: "`GET /gateways/dimos/active/modules` lists the running blueprint's modules and their RPCs (skills have skill: true); `app.call(\"<instance name>.<method>\", kwargs)` calls one over zenoh as modules call each other (only when you click: an RPC can move the robot)" },
         h(
             Row,
             { wrap: true },

@@ -5,7 +5,7 @@
 //     const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
 //     const off = app.subscribe("odom", (odom, info) => draw(odom.pose.pose.position)) // info: { key, type, receivedAt }
 //     await app.publish("cmd_vel", "geometry_msgs.Twist", { linear: { x: 0.3 } })
-//     const plan = await app.call("fleet/robot0/navigator.plan", { goal: { x: 1 } }) // a module's @rpc method
+//     const plan = await app.call("fleet/robot0/navigator.plan", { goal: { x: 1 } }) // a module's @rpc method, by instance name
 //
 // dimos publishes topic `<topic>` of type `<pkg>.<Type>` on the zenoh key `dimos/<topic>/<pkg>.<Type>`, so a
 // subscription is `dimos/<topic>/*` and each sample's type is its key's last chunk. The codec is the module the dimos
@@ -14,7 +14,7 @@
 
 import { getZenoh, updatedOptions } from "./zenoh.js"
 import { rosCodec, rosTypeName, rosTypeOfSample } from "./ros.js"
-import { callRpc, rpcName } from "./rpc.js"
+import { callRpc, COORDINATOR, DimRpcError, isRpcAddress, moduleAddress, rpcName } from "./rpc.js"
 
 const MISSING_ENDPOINT = 'DimApp needs msgDecodeEndpoint, e.g. "../../gateways/dimos/msgs.js" ' +
     '(and declare GET /msgs.js under uses: "@dimos-gateway" in dimos.yaml)'
@@ -32,8 +32,10 @@ export class DimApp {
     /** @type {any} the loaded codec module (null until `msgsReady` resolves, or when it couldn't load) */
     msgs = null
     #warned = new Set()
-    /** instance id → its methods' params (from get_rpc_signatures), once fetched */
+    /** RPC address → its methods' params (from get_rpc_signatures), once fetched */
     #signatures = new Map()
+    /** the run's Coordinator.list_modules answer, once asked (asked again when a call gets no answer) */
+    #modules = null
 
     /**
      * @param {{ msgDecodeEndpoint: string, msgs?: any, href?: string } & import("./zenoh.d.ts").GetZenohOptions} options
@@ -227,18 +229,22 @@ export class DimApp {
     }
 
     /**
-     * Call a module's `@rpc` method over zenoh, as dimos modules call each other: `name` is "<instance id>.<method>"
-     * (the instance id is the module's name in the running blueprint: its class name, e.g. "Navigator", or under a
-     * blueprint namespace the namespaced instance name, e.g. "fleet/robot0/navigator"). `args` is an
-     * array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an array). A plain object
-     * given to a parameter annotated with a message class is encoded as that message (the first call to an instance asks
-     * it for its signatures, `get_rpc_signatures`); elsewhere (`list[Twist]`, `Twist | None`) use
-     * `rpcMsg("<pkg>.<Type>", value)`. A message an earlier call returned goes back as itself. A NumPy array is a typed
-     * array, or `ndarray(data, shape)`; a Uint8Array is `bytes`. Resolves to the return value, decoded (see rpc.js's
-     * decodeCbor); rejects with a DimRpcError: `code` "exception" (the method raised: `typeName`, `args`, `traceback`),
-     * "no_answer" (no module answered within `timeoutMs`, default 30 s, at most the gateway's 60 s) or "bad_reply".
-     * The app's dimos.yaml must let the page query them: a `zenoh:` rule with `messages: [query, reply]` on
-     * `dimos/rpc/**` (or the exact methods).
+     * Call a module's `@rpc` method over zenoh, as dimos modules call each other: `name` is "<instance name>.<method>"
+     * (the instance name is the module's name in the running blueprint: its class name, e.g. "Navigator", or under a
+     * blueprint namespace the namespaced instance name, e.g. "fleet/robot0/navigator"; a class name also works when
+     * the class has one instance). The first call asks the run's Coordinator for every instance's RPC address
+     * (`list_modules`; a run's addresses hold a random hex) and keeps the answer; a call that gets no answer asks again
+     * once, as a restarted blueprint has new addresses. "Coordinator.<method>" and a full address
+     * ("runs/<hex>/modules/<instance name>.<method>") are called as they are. When two runs answer, the first reply
+     * wins. `args` is an array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an
+     * array). A plain object given to a parameter annotated with a message class is encoded as that message (the first
+     * call to an instance asks it for its signatures, `get_rpc_signatures`); elsewhere (`list[Twist]`, `Twist | None`)
+     * use `rpcMsg("<pkg>.<Type>", value)`. A message an earlier call returned goes back as itself. A NumPy array is a
+     * typed array, or `ndarray(data, shape)`; a Uint8Array is `bytes`. Resolves to the return value, decoded (see
+     * rpc.js's decodeCbor); rejects with a DimRpcError: `code` "exception" (the method raised: `typeName`, `args`,
+     * `traceback`), "no_answer" (no module answered within `timeoutMs`, default 30 s, at most the gateway's 60 s, or
+     * the run has no such instance) or "bad_reply". The app's dimos.yaml must let the page query them: a `zenoh:` rule
+     * with `messages: [query, reply]` on `dimos/rpc/**` (the addresses' hex is random, so no narrower key holds).
      * @param {string} name
      * @param {unknown[] | Record<string, unknown>} [args]
      * @param {{ kwargs?: Record<string, unknown>, timeoutMs?: number }} [options]
@@ -266,27 +272,80 @@ export class DimApp {
                 return false
             }
         }
+        const codecs = { encodeMsg, decodeMsg }
         await this.zenoh.ready
         const { instance, method } = rpcName(name)
-        const signatures = await this.#instanceSignatures(instance, { encodeMsg, decodeMsg })
-        const params = signatures?.find((signature) => signature.name === method)?.params
-        return await callRpc(this.zenoh.client, name, args, { ...options, encodeMsg, decodeMsg, params, isMsgType })
+        const callAt = async (address) => {
+            // the Coordinator has no get_rpc_signatures (and its methods take no messages)
+            const signatures = address === COORDINATOR ? null : await this.#instanceSignatures(address, codecs)
+            const params = signatures?.find((signature) => signature.name === method)?.params
+            return await callRpc(this.zenoh.client, `${address}.${method}`, args, {
+                ...options,
+                ...codecs,
+                params,
+                isMsgType,
+            })
+        }
+        if (isRpcAddress(instance)) {
+            return await callAt(instance)
+        }
+        const address = await this.#address(instance, { ...codecs, timeoutMs: options.timeoutMs })
+        try {
+            return await callAt(address)
+        } catch (error) {
+            if (!(error instanceof DimRpcError && error.code === "no_answer")) {
+                throw error
+            }
+            // a restarted blueprint serves at a new address: ask the Coordinator again, once
+            const fresh = await this.#address(instance, { ...codecs, timeoutMs: options.timeoutMs, refresh: true })
+            if (fresh === address) {
+                throw error
+            }
+            return await callAt(fresh)
+        }
     }
 
-    /** The RpcInfo list of module instance `instance`, or null when it doesn't answer one. */
-    async #instanceSignatures(instance, codecs) {
-        if (!this.#signatures.has(instance)) {
-            const fetched = callRpc(this.zenoh.client, `${instance}.get_rpc_signatures`, [], codecs).catch(
+    /** Module `instance`'s RPC address, from the kept list_modules answer, asked again when it lacks it or `refresh`. */
+    async #address(instance, { refresh = false, timeoutMs, ...codecs }) {
+        const kept = this.#modules
+        let address = kept && !refresh ? moduleAddress(await kept.catch(() => null), instance) : undefined
+        if (!address) {
+            // first call, a restarted run, or an instance added since: ask the Coordinator (calls waiting share one ask)
+            if (this.#modules === kept) {
+                const asked = callRpc(this.zenoh.client, `${COORDINATOR}.list_modules`, [], { ...codecs, timeoutMs })
+                this.#modules = asked
+                asked.catch(() => this.#modules === asked && (this.#modules = null))
+            }
+            const modules = await this.#modules
+            address = moduleAddress(modules, instance)
+            if (!address) {
+                const running = modules.map((module) => module[4] || module[0]).join(", ") || "none"
+                throw new DimRpcError(
+                    "no_answer",
+                    `the running blueprint has no module ${instance} (running: ${running})`,
+                    {
+                        method: instance,
+                    },
+                )
+            }
+        }
+        return address
+    }
+
+    /** The RpcInfo list of the module at RPC address `address`, or null when it doesn't answer one. */
+    async #instanceSignatures(address, codecs) {
+        if (!this.#signatures.has(address)) {
+            const fetched = callRpc(this.zenoh.client, `${address}.get_rpc_signatures`, [], codecs).catch(
                 (error) => {
                     // not a dimos Module (or not up yet): no conversion this time, ask again next call
-                    this.#signatures.delete(instance)
-                    console.debug(`[dim-app] no signatures from ${instance}: ${error?.message ?? error}`)
+                    this.#signatures.delete(address)
+                    console.debug(`[dim-app] no signatures from ${address}: ${error?.message ?? error}`)
                     return null
                 },
             )
-            this.#signatures.set(instance, fetched)
+            this.#signatures.set(address, fetched)
         }
-        return await this.#signatures.get(instance)
+        return await this.#signatures.get(address)
     }
 
     /**

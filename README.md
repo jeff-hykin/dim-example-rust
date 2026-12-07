@@ -200,7 +200,7 @@ zenoh:
           key_exprs: ["dimos/**/geometry_msgs.PoseStamped", "dimos/**/sensor_msgs.Image"]
           permission: allow
         - id: rpc
-          messages: [query, reply] # app.call(): any module's RPCs, since the picker lists them all
+          messages: [query, reply] # app.call(): every run serves its RPCs under a random hex, so all of dimos/rpc/**
           key_exprs: ["dimos/rpc/**"]
           permission: allow
     write:
@@ -210,13 +210,13 @@ zenoh:
           permission: allow
 ```
 
-Section 7 calls an RPC with `app.call("<address>.<method>", kwargs)` (a zenoh query on
-`dimos/rpc/<address>/<method>`, as modules call each other; each instance's address comes from the run's
-`Coordinator.list_modules`), so the `rpc` rule above is all it needs; the picker's list (docs, params, skills) still
-comes from `GET /gateways/dimos/active/modules`.
+Section 7 calls an RPC with `app.call("<instance name>.<method>", kwargs)` (a zenoh query, as modules call each other;
+dim-app finds the instance's address, `dimos/rpc/runs/<hex>/modules/<instance name>`, new each run, by asking the
+run's Coordinator), so the `rpc` rule above is all it needs; the picker's list (docs, params, skills) still comes from
+`GET /gateways/dimos/active/modules`.
 
 Refresh the vendored SDK:
-`deno run -A https://raw.githubusercontent.com/jeff-hykin/dim-app/v0.27.0/tools/vendor.js frontend/dim-app`
+`deno run -A https://raw.githubusercontent.com/jeff-hykin/dim-app/v0.27.1/tools/vendor.js frontend/dim-app`
 (each file it already has, and what they import, at that tag).
 Each page snippet is in the [html example's README](https://github.com/jeff-hykin/dim-example-html).
 

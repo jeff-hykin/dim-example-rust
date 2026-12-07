@@ -30,7 +30,7 @@ zenoh:
           key_exprs: ["dimos/**/geometry_msgs.PoseStamped", "dimos/**/sensor_msgs.Image"]
           permission: allow
         - id: rpc
-          messages: [query, reply] # app.call(): any module's RPCs, since the picker lists them all
+          messages: [query, reply] # app.call(): every run serves its RPCs under a random hex, so all of dimos/rpc/**
           key_exprs: ["dimos/rpc/**"]
           permission: allow
     write:

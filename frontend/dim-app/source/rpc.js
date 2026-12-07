@@ -1,6 +1,8 @@
 // Module RPC calls over zenoh, as dimos's own ZenohRPC makes them (dimos/protocol/rpc/zenohrpc.py).
 //
-// A call is a zenoh query on `dimos/rpc/<instance>/<method>` whose payload is the CBOR of `[args, kwargs]`. The answer
+// A call is a zenoh query on `dimos/rpc/<address>/<method>` whose payload is the CBOR of `[args, kwargs]`. A module's
+// address is `runs/<random hex>/modules/<instance name>` (new each run); only the Coordinator's is fixed, and its
+// `list_modules` gives the rest (moduleAddress). The answer
 // is a reply holding the CBOR of the return value, or an error reply with encoding `dimos/rpc-exception` holding the
 // CBOR of `{type_name, type_module, args, traceback}`. The CBOR is dimos's (dimos/protocol/encode/cbor.py): plain CBOR
 // plus tags 4040-4060 for Python values, of which a page sends two: 4047, a message as its class and LCM bytes, and
@@ -60,16 +62,47 @@ export class DimRpcError extends Error {
 }
 
 /**
- * `{ instance, method, key }` of "<instance id>.<method>", e.g. "fleet/robot0/navigator.plan": the instance id is the
- * module's name in the running blueprint (namespaces and instance names never hold a dot), the key its zenoh query.
+ * `{ instance, method, key }` of "<instance>.<method>", e.g. "fleet/robot0/navigator.plan": the instance is a module's
+ * instance name (namespaces and instance names never hold a dot) or its RPC address, the key the query on an address.
  */
 export function rpcName(name) {
     const match = /^([^.\s]+)\.([A-Za-z_]\w*)$/.exec(String(name))
     if (!match || match[1].startsWith("/") || match[1].endsWith("/")) {
-        throw new Error(`[dim-app] not a module method: ${JSON.stringify(name)} (use "<instance id>.<method>")`)
+        throw new Error(`[dim-app] not a module method: ${JSON.stringify(name)} (use "<instance name>.<method>")`)
     }
     const [, instance, method] = match
     return { instance, method, key: `dimos/rpc/${instance}/${method}` }
+}
+
+/** The run's Coordinator: the one RPC address that doesn't change between runs. */
+export const COORDINATOR = "Coordinator"
+
+/** Whether `instance` is already an RPC address (the Coordinator, or a module's `runs/<hex>/modules/...`). */
+export function isRpcAddress(instance) {
+    return instance === COORDINATOR || instance.startsWith("runs/")
+}
+
+/**
+ * The RPC address of module `instance` in Coordinator.list_modules' answer (each a ModuleDescriptor: [class_name,
+ * qualified_path, rpc_names, rpc_name, instance_name]): the one with that instance name, else the one of that class;
+ * undefined when there is none. A class with several instances (namespaced robots) throws: name the instance.
+ */
+export function moduleAddress(descriptors, instance) {
+    const listed = (descriptors ?? []).map(([className, , , address, instanceName]) => ({
+        className,
+        address,
+        instanceName,
+    }))
+    const named = listed.find(({ instanceName }) => instanceName === instance)
+    if (named) {
+        return named.address
+    }
+    const ofClass = listed.filter(({ className }) => className === instance)
+    if (ofClass.length > 1) {
+        const names = ofClass.map(({ instanceName }) => instanceName).join(", ")
+        throw new Error(`[dim-app] ${instance} has several instances (${names}): call one by its instance name`)
+    }
+    return ofClass[0]?.address
 }
 
 /** The Python class dimos keeps message type `<pkg>.<Type>` in: dimos/msgs/<pkg>/<Type>.py's `<Type>`. */
