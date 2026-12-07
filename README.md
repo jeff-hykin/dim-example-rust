@@ -216,7 +216,7 @@ run's Coordinator), so the `rpc` rule above is all it needs; the picker's list (
 `GET /gateways/dimos/active/modules`.
 
 Refresh the vendored SDK:
-`deno run -A https://raw.githubusercontent.com/jeff-hykin/dim-app/v0.27.1/tools/vendor.js frontend/dim-app`
+`deno run -A https://raw.githubusercontent.com/jeff-hykin/dim-app/v0.27.2/tools/vendor.js frontend/dim-app`
 (each file it already has, and what they import, at that tag).
 Each page snippet is in the [html example's README](https://github.com/jeff-hykin/dim-example-html).
 

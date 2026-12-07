@@ -1,8 +1,8 @@
 // Module RPC calls over zenoh, as dimos's own ZenohRPC makes them (dimos/protocol/rpc/zenohrpc.py).
 //
 // A call is a zenoh query on `dimos/rpc/<address>/<method>` whose payload is the CBOR of `[args, kwargs]`. A module's
-// address is `runs/<random hex>/modules/<instance name>` (new each run); only the Coordinator's is fixed, and its
-// `list_modules` gives the rest (moduleAddress). The answer
+// address is `runs/<random hex>/modules/<instance name>` (new each run), or in a hosted run
+// `runs/<run id>/hosts/<host>/modules/<instance name>`; the Coordinators' `list_modules` gives them (listModules). The answer
 // is a reply holding the CBOR of the return value, or an error reply with encoding `dimos/rpc-exception` holding the
 // CBOR of `{type_name, type_module, args, traceback}`. The CBOR is dimos's (dimos/protocol/encode/cbor.py): plain CBOR
 // plus tags 4040-4060 for Python values, of which a page sends two: 4047, a message as its class and LCM bytes, and
@@ -74,18 +74,61 @@ export function rpcName(name) {
     return { instance, method, key: `dimos/rpc/${instance}/${method}` }
 }
 
-/** The run's Coordinator: the one RPC address that doesn't change between runs. */
+/** A plain run's Coordinator: the one RPC address that doesn't change between runs. */
 export const COORDINATOR = "Coordinator"
+/** Where Coordinators answer list_modules: a plain run's, and a hosted run's on each Host (dimos/hosted/protocol.py). */
+export const LIST_MODULES_KEYS = [
+    "dimos/rpc/Coordinator/list_modules",
+    "dimos/rpc/runs/*/hosts/*/coordinator/list_modules",
+]
 
-/** Whether `instance` is already an RPC address (the Coordinator, or a module's `runs/<hex>/modules/...`). */
+/** Whether `instance` is already an RPC address (a Coordinator, or `runs/...`, a plain or hosted run's module). */
 export function isRpcAddress(instance) {
     return instance === COORDINATOR || instance.startsWith("runs/")
 }
 
+/** Whether `address` is a Coordinator's (it has no get_rpc_signatures): "Coordinator", or a hosted run's per Host. */
+export function isCoordinatorAddress(address) {
+    return address === COORDINATOR || /^runs\/[^/]+\/hosts\/[^/]+\/coordinator$/.test(address)
+}
+
 /**
- * The RPC address of module `instance` in Coordinator.list_modules' answer (each a ModuleDescriptor: [class_name,
- * qualified_path, rpc_names, rpc_name, instance_name]): the one with that instance name, else the one of that class;
- * undefined when there is none. A class with several instances (namespaced robots) throws: name the instance.
+ * Every running module's ModuleDescriptor ([class_name, qualified_path, rpc_names, rpc_name, instance_name]), from
+ * every Coordinator that answers list_modules: a plain run's first, then each hosted run's Hosts in address order, so
+ * the same name always finds the same instance. Both queries end once every Coordinator has answered (no Coordinator
+ * ends one at once). Rejects with a DimRpcError "no_answer" when none answers.
+ * @param {any} client the zenoh-gateway client
+ * @param {{ timeoutMs?: number, decodeMsg: (type: string, bytes: Uint8Array, ref: string) => unknown }} options
+ */
+export async function listModules(client, { timeoutMs = 30_000, decodeMsg }) {
+    const payload = encodeCbor([[], {}], () => new Uint8Array())
+    const answers = await Promise.all(
+        LIST_MODULES_KEYS.map((key) => client.get(key, { payload, timeoutMs, target: "all", consolidation: "none" })),
+    )
+    const [plain, hosted] = answers.map((replies) =>
+        replies.flatMap((reply) => {
+            try {
+                const value = reply.error ? null : decodeCbor(reply.bytes, decodeMsg)
+                return Array.isArray(value) ? [value] : []
+            } catch {
+                return []
+            }
+        })
+    )
+    if (!plain.length && !hosted.length) {
+        throw new DimRpcError("no_answer", "no dimos Coordinator answered list_modules (is a blueprint running?)", {
+            method: `${COORDINATOR}.list_modules`,
+        })
+    }
+    const firstAddress = (list) => String(list[0]?.[3] ?? "")
+    hosted.sort((a, b) => firstAddress(a).localeCompare(firstAddress(b)))
+    return [...plain, ...hosted].flat()
+}
+
+/**
+ * The RPC address of module `instance` in listModules' answer: the first with that instance name, else the one of that
+ * class; undefined when there is none. A class with several instance names (namespaced robots) throws: name the
+ * instance. The same name in two runs or Hosts finds the first (listModules' order); a full address picks another.
  */
 export function moduleAddress(descriptors, instance) {
     const listed = (descriptors ?? []).map(([className, , , address, instanceName]) => ({
@@ -98,9 +141,11 @@ export function moduleAddress(descriptors, instance) {
         return named.address
     }
     const ofClass = listed.filter(({ className }) => className === instance)
-    if (ofClass.length > 1) {
-        const names = ofClass.map(({ instanceName }) => instanceName).join(", ")
-        throw new Error(`[dim-app] ${instance} has several instances (${names}): call one by its instance name`)
+    const names = [...new Set(ofClass.map(({ instanceName }) => instanceName))]
+    if (names.length > 1) {
+        throw new Error(
+            `[dim-app] ${instance} has several instances (${names.join(", ")}): call one by its instance name`,
+        )
     }
     return ofClass[0]?.address
 }

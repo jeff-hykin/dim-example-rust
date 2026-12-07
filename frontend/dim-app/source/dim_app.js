@@ -14,7 +14,7 @@
 
 import { getZenoh, updatedOptions } from "./zenoh.js"
 import { rosCodec, rosTypeName, rosTypeOfSample } from "./ros.js"
-import { callRpc, COORDINATOR, DimRpcError, isRpcAddress, moduleAddress, rpcName } from "./rpc.js"
+import { callRpc, DimRpcError, isCoordinatorAddress, isRpcAddress, listModules, moduleAddress, rpcName } from "./rpc.js"
 
 const MISSING_ENDPOINT = 'DimApp needs msgDecodeEndpoint, e.g. "../../gateways/dimos/msgs.js" ' +
     '(and declare GET /msgs.js under uses: "@dimos-gateway" in dimos.yaml)'
@@ -34,7 +34,7 @@ export class DimApp {
     #warned = new Set()
     /** RPC address → its methods' params (from get_rpc_signatures), once fetched */
     #signatures = new Map()
-    /** the run's Coordinator.list_modules answer, once asked (asked again when a call gets no answer) */
+    /** the Coordinators' list_modules answers, once asked (asked again when a call gets no answer) */
     #modules = null
 
     /**
@@ -232,10 +232,13 @@ export class DimApp {
      * Call a module's `@rpc` method over zenoh, as dimos modules call each other: `name` is "<instance name>.<method>"
      * (the instance name is the module's name in the running blueprint: its class name, e.g. "Navigator", or under a
      * blueprint namespace the namespaced instance name, e.g. "fleet/robot0/navigator"; a class name also works when
-     * the class has one instance). The first call asks the run's Coordinator for every instance's RPC address
-     * (`list_modules`; a run's addresses hold a random hex) and keeps the answer; a call that gets no answer asks again
-     * once, as a restarted blueprint has new addresses. "Coordinator.<method>" and a full address
-     * ("runs/<hex>/modules/<instance name>.<method>") are called as they are. When two runs answer, the first reply
+     * the class has one instance). The first call asks every running Coordinator for its instances' RPC addresses
+     * (`list_modules`, a plain run's at "Coordinator" and a hosted run's per Host; a plain run's addresses hold a random
+     * hex) and keeps the answer; a call that gets no answer asks again once, as a restarted blueprint has new
+     * addresses. "Coordinator.<method>" and a full address ("runs/<hex>/modules/<instance name>.<method>", or a hosted
+     * "runs/<run>/hosts/<host>/modules/...") are called as they are. When two runs or Hosts have the same instance name,
+     * a plain run's wins, then the hosted one first in address order (pass the full address for another); when two
+     * runs answer one query, the first reply
      * wins. `args` is an array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an
      * array). A plain object given to a parameter annotated with a message class is encoded as that message (the first
      * call to an instance asks it for its signatures, `get_rpc_signatures`); elsewhere (`list[Twist]`, `Twist | None`)
@@ -276,8 +279,8 @@ export class DimApp {
         await this.zenoh.ready
         const { instance, method } = rpcName(name)
         const callAt = async (address) => {
-            // the Coordinator has no get_rpc_signatures (and its methods take no messages)
-            const signatures = address === COORDINATOR ? null : await this.#instanceSignatures(address, codecs)
+            // a Coordinator has no get_rpc_signatures (and its methods take no messages)
+            const signatures = isCoordinatorAddress(address) ? null : await this.#instanceSignatures(address, codecs)
             const params = signatures?.find((signature) => signature.name === method)?.params
             return await callRpc(this.zenoh.client, `${address}.${method}`, args, {
                 ...options,
@@ -296,7 +299,7 @@ export class DimApp {
             if (!(error instanceof DimRpcError && error.code === "no_answer")) {
                 throw error
             }
-            // a restarted blueprint serves at a new address: ask the Coordinator again, once
+            // a restarted blueprint serves at a new address: ask the Coordinators again, once
             const fresh = await this.#address(instance, { ...codecs, timeoutMs: options.timeoutMs, refresh: true })
             if (fresh === address) {
                 throw error
@@ -310,16 +313,16 @@ export class DimApp {
         const kept = this.#modules
         let address = kept && !refresh ? moduleAddress(await kept.catch(() => null), instance) : undefined
         if (!address) {
-            // first call, a restarted run, or an instance added since: ask the Coordinator (calls waiting share one ask)
+            // first call, a restarted run, or an instance added since: ask the Coordinators (calls waiting share one ask)
             if (this.#modules === kept) {
-                const asked = callRpc(this.zenoh.client, `${COORDINATOR}.list_modules`, [], { ...codecs, timeoutMs })
+                const asked = listModules(this.zenoh.client, { ...codecs, timeoutMs })
                 this.#modules = asked
                 asked.catch(() => this.#modules === asked && (this.#modules = null))
             }
             const modules = await this.#modules
             address = moduleAddress(modules, instance)
             if (!address) {
-                const running = modules.map((module) => module[4] || module[0]).join(", ") || "none"
+                const running = [...new Set(modules.map((module) => module[4] || module[0]))].join(", ") || "none"
                 throw new DimRpcError(
                     "no_answer",
                     `the running blueprint has no module ${instance} (running: ${running})`,
