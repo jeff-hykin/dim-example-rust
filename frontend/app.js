@@ -55,10 +55,10 @@ function useLoad(load) {
     return value
 }
 
-/** A value as pretty JSON (or ✗ and the error). */
+/** A value as pretty JSON (or ✗ and the error); an RPC's int past 2^53 arrives as a bigint, which JSON can't carry. */
 const Output = ({ value }) =>
     h(CodeBlock, {
-        code: value === undefined ? "…" : value instanceof Error ? `✗ ${value.message}` : JSON.stringify(value, null, 2),
+        code: value === undefined ? "…" : value instanceof Error ? `✗ ${value.message}` : JSON.stringify(value, (_, v) => (typeof v === "bigint" ? String(v) : v), 2),
         language: "json",
         maxHeight: 160,
     })
@@ -240,7 +240,16 @@ function TalkToDesktop() {
     )
 }
 
-// ── 7: RPCs (dimos.yaml @dimos-gateway: GET /active/modules, POST /active/modules/{id}/rpcs/{name}); listing is safe, calling only on a click ──
+// ── 7: RPCs (dimos.yaml: @dimos-gateway GET /active/modules lists them, zenoh `dimos/rpc/**` finds and calls them); listing is safe, calling only on a click ──
+/** Each running instance's RPC address (it serves `dimos/rpc/<address>/<method>`), by the gateway's id for it. */
+async function rpcAddresses() {
+    // the run's Coordinator lists each instance as [class, qualified path, RPC names, address, instance name]
+    const instances = await app.call("Coordinator.list_modules")
+    // the gateway's id: a namespaced instance's name with `/` as `:`, else its name lowercased
+    const gatewayId = (name) => (name.includes("/") ? name.replaceAll("/", ":") : name.toLowerCase())
+    return new Map(instances.map(([, , , address, name]) => [gatewayId(name || address), address]))
+}
+
 function Rpcs() {
     const [rpcs, setRpcs] = useState([])
     const [error, setError] = useState(null)
@@ -248,10 +257,10 @@ function Rpcs() {
     const [args, setArgs] = useState("{}")
     const [result, setResult] = useState(undefined)
     useEffect(() => {
-        json("../../gateways/dimos/active/modules").then(
-            ({ modules }) => {
-                // each running module instance's RPCs; `rpc` (module.name) names one in the picker
-                const all = modules.flatMap(({ rpcs }) => rpcs).map((rpc) => ({ ...rpc, rpc: `${rpc.module}.${rpc.name}` }))
+        Promise.all([json("../../gateways/dimos/active/modules"), rpcAddresses()]).then(
+            ([{ modules }, addresses]) => {
+                // each running module instance's RPCs; `rpc` (module.name) names one in the picker, `call` is what app.call() takes
+                const all = modules.flatMap(({ id, rpcs }) => rpcs.map((rpc) => ({ ...rpc, rpc: `${id}.${rpc.name}`, call: `${addresses.get(id)}.${rpc.name}` })))
                 setRpcs(all)
                 setChosen(all[0]?.rpc ?? null)
             },
@@ -260,14 +269,14 @@ function Rpcs() {
     }, [])
     const picked = rpcs.find(({ rpc }) => rpc === chosen)
     const call = () => {
-        // inside then(): bad JSON in the args box shows as the result's error
+        // inside then(): bad JSON in the args box shows as the result's error; an object is kwargs, an array positional
         Promise.resolve()
-            .then(() => postJson(`../../gateways/dimos/active/modules/${encodeURIComponent(picked.module)}/rpcs/${encodeURIComponent(picked.name)}`, { kwargs: JSON.parse(args || "{}") }))
-            .then(setResult, setResult)
+            .then(() => app.call(picked.call, JSON.parse(args || "{}")))
+            .then((value) => setResult(value ?? null), setResult)
     }
     return h(
         Section,
-        { title: "7 · Call an RPC", note: "`GET /gateways/dimos/active/modules` lists the running blueprint's modules and their RPCs (skills have skill: true); `POST /gateways/dimos/active/modules/{id}/rpcs/{name}` calls one (only when you click: an RPC can move the robot)" },
+        { title: "7 · Call an RPC", note: "`GET /gateways/dimos/active/modules` lists the running blueprint's modules and their RPCs (skills have skill: true); `app.call(\"<address>.<method>\", kwargs)` calls one over zenoh as modules call each other, at the address the run's `Coordinator.list_modules` gives (only when you click: an RPC can move the robot)" },
         h(
             Row,
             { wrap: true },

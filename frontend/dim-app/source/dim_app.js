@@ -5,6 +5,7 @@
 //     const app = new DimApp({ msgDecodeEndpoint: "../../gateways/dimos/msgs.js" })
 //     const off = app.subscribe("odom", (odom, info) => draw(odom.pose.pose.position)) // info: { key, type, receivedAt }
 //     await app.publish("cmd_vel", "geometry_msgs.Twist", { linear: { x: 0.3 } })
+//     const plan = await app.call("fleet/robot0/navigator.plan", { goal: { x: 1 } }) // a module's @rpc method
 //
 // dimos publishes topic `<topic>` of type `<pkg>.<Type>` on the zenoh key `dimos/<topic>/<pkg>.<Type>`, so a
 // subscription is `dimos/<topic>/*` and each sample's type is its key's last chunk. The codec is the module the dimos
@@ -13,6 +14,7 @@
 
 import { getZenoh, updatedOptions } from "./zenoh.js"
 import { rosCodec, rosTypeName, rosTypeOfSample } from "./ros.js"
+import { callRpc, rpcName } from "./rpc.js"
 
 const MISSING_ENDPOINT = 'DimApp needs msgDecodeEndpoint, e.g. "../../gateways/dimos/msgs.js" ' +
     '(and declare GET /msgs.js under uses: "@dimos-gateway" in dimos.yaml)'
@@ -30,6 +32,8 @@ export class DimApp {
     /** @type {any} the loaded codec module (null until `msgsReady` resolves, or when it couldn't load) */
     msgs = null
     #warned = new Set()
+    /** instance id → its methods' params (from get_rpc_signatures), once fetched */
+    #signatures = new Map()
 
     /**
      * @param {{ msgDecodeEndpoint: string, msgs?: any, href?: string } & import("./zenoh.d.ts").GetZenohOptions} options
@@ -220,6 +224,69 @@ export class DimApp {
             throw new Error(`[dim-app] can't encode ${type}: ${this.msgDecodeEndpoint} didn't load`)
         }
         return msgs.lookup(type)
+    }
+
+    /**
+     * Call a module's `@rpc` method over zenoh, as dimos modules call each other: `name` is "<instance id>.<method>"
+     * (the instance id is the module's name in the running blueprint: its class name, e.g. "Navigator", or under a
+     * blueprint namespace the namespaced instance name, e.g. "fleet/robot0/navigator"). `args` is an
+     * array (positional) or a plain object (keyword arguments; `options.kwargs` adds more to an array). A plain object
+     * given to a parameter annotated with a message class is encoded as that message (the first call to an instance asks
+     * it for its signatures, `get_rpc_signatures`); elsewhere (`list[Twist]`, `Twist | None`) use
+     * `rpcMsg("<pkg>.<Type>", value)`. A message an earlier call returned goes back as itself. A NumPy array is a typed
+     * array, or `ndarray(data, shape)`; a Uint8Array is `bytes`. Resolves to the return value, decoded (see rpc.js's
+     * decodeCbor); rejects with a DimRpcError: `code` "exception" (the method raised: `typeName`, `args`, `traceback`),
+     * "no_answer" (no module answered within `timeoutMs`, default 30 s, at most the gateway's 60 s) or "bad_reply".
+     * The app's dimos.yaml must let the page query them: a `zenoh:` rule with `messages: [query, reply]` on
+     * `dimos/rpc/**` (or the exact methods).
+     * @param {string} name
+     * @param {unknown[] | Record<string, unknown>} [args]
+     * @param {{ kwargs?: Record<string, unknown>, timeoutMs?: number }} [options]
+     */
+    async call(name, args, options = {}) {
+        const msgs = await this.msgsReady
+        const encodeMsg = (type, value) => {
+            if (!msgs) {
+                throw new Error(`[dim-app] can't encode ${type}: ${this.msgDecodeEndpoint} didn't load`)
+            }
+            return msgs.lookup(type).encode(value)
+        }
+        const decodeMsg = (type, bytes, ref) => {
+            try {
+                return msgs.lookup(type).decode(bytes)
+            } catch (error) {
+                this.#warnOnce(`rpc:${ref}`, `can't decode a ${ref} in an RPC result; passing { ref, bytes }`, error)
+                return { ref, bytes }
+            }
+        }
+        const isMsgType = (type) => {
+            try {
+                return Boolean(msgs?.lookup(type))
+            } catch {
+                return false
+            }
+        }
+        await this.zenoh.ready
+        const { instance, method } = rpcName(name)
+        const signatures = await this.#instanceSignatures(instance, { encodeMsg, decodeMsg })
+        const params = signatures?.find((signature) => signature.name === method)?.params
+        return await callRpc(this.zenoh.client, name, args, { ...options, encodeMsg, decodeMsg, params, isMsgType })
+    }
+
+    /** The RpcInfo list of module instance `instance`, or null when it doesn't answer one. */
+    async #instanceSignatures(instance, codecs) {
+        if (!this.#signatures.has(instance)) {
+            const fetched = callRpc(this.zenoh.client, `${instance}.get_rpc_signatures`, [], codecs).catch(
+                (error) => {
+                    // not a dimos Module (or not up yet): no conversion this time, ask again next call
+                    this.#signatures.delete(instance)
+                    console.debug(`[dim-app] no signatures from ${instance}: ${error?.message ?? error}`)
+                    return null
+                },
+            )
+            this.#signatures.set(instance, fetched)
+        }
+        return await this.#signatures.get(instance)
     }
 
     /**

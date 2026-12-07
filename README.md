@@ -199,6 +199,10 @@ zenoh:
           messages: [declare_subscriber, put] # subscribe, and receive its samples
           key_exprs: ["dimos/**/geometry_msgs.PoseStamped", "dimos/**/sensor_msgs.Image"]
           permission: allow
+        - id: rpc
+          messages: [query, reply] # app.call(): any module's RPCs, since the picker lists them all
+          key_exprs: ["dimos/rpc/**"]
+          permission: allow
     write:
         - id: drive
           messages: [put] # the cmd_vel publisher (and its deadman)
@@ -206,9 +210,14 @@ zenoh:
           permission: allow
 ```
 
+Section 7 calls an RPC with `app.call("<address>.<method>", kwargs)` (a zenoh query on
+`dimos/rpc/<address>/<method>`, as modules call each other; each instance's address comes from the run's
+`Coordinator.list_modules`), so the `rpc` rule above is all it needs; the picker's list (docs, params, skills) still
+comes from `GET /gateways/dimos/active/modules`.
+
 Refresh the vendored SDK:
-`cd frontend/dim-app && for f in $(find source -type f); do curl -fsSL -o "$f" "https://raw.githubusercontent.com/jeff-hykin/dim-app/v0.25.1/$f"; done`
-(each file it already has, at that tag).
+`deno run -A https://raw.githubusercontent.com/jeff-hykin/dim-app/v0.27.0/tools/vendor.js frontend/dim-app`
+(each file it already has, and what they import, at that tag).
 Each page snippet is in the [html example's README](https://github.com/jeff-hykin/dim-example-html).
 
 ## Develop
