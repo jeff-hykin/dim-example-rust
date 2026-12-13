@@ -2,9 +2,13 @@
 title: Example (Rust)
 version: "0.3.0"
 spec-version: v1.10
+theme: 2
 uses:
     "@css":
         - --dim-inset-bottom
+        - --dimos-desktop--icon--primary
+        - --dimos-desktop--icon--secondary
+        - --dimos-desktop--mode--dark
     "@dimos-gateway":
         - GET /active
         - GET /msgs.js
