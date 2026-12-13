@@ -158,7 +158,7 @@ notes_file: PathBuf::from(data_dir).join("notes.json"),
             "react/": "https://esm.sh/react@19.2.0/",
             "react-dom": "https://esm.sh/react-dom@19.2.0",
             "react-dom/": "https://esm.sh/react-dom@19.2.0/",
-            "dimos-react": "https://esm.sh/gh/jeff-hykin/dimos-react@v0.3.2/src/index.ts?external=react,react-dom,three"
+            "dimos-react": "https://esm.sh/gh/jeff-hykin/dimos-react@v0.4.0/src/index.ts?external=react,react-dom,three"
         }
     }
 </script>
