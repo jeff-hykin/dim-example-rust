@@ -1,14 +1,9 @@
 # the app's contract with Desktop: https://github.com/jeff-hykin/dimos-desktop-mirror/blob/main/docs/create-apps/index.md
 title: Example (Rust)
 version: "0.3.0"
-spec-version: v1.10
+spec-version: v1.11
 theme: 2
 uses:
-    "@css":
-        - --dim-inset-bottom
-        - --dimos-desktop--icon--primary
-        - --dimos-desktop--icon--secondary
-        - --dimos-desktop--mode--dark
     "@dimos-gateway":
         - GET /active
         - GET /msgs.js
@@ -79,3 +74,11 @@ provides:
                                     text:
                                         type: string
                                         description: the note's text (trimmed; must not be empty)
+
+# what the pages use of Desktop's page that isn't an endpoint (spec v1.11)
+frontend:
+    css:
+        - --dim-inset-bottom
+        - --dimos-desktop--icon--primary
+        - --dimos-desktop--icon--secondary
+        - --dimos-desktop--mode--dark

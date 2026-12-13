@@ -12,9 +12,9 @@
 //     })
 //     container.replaceChildren(card)
 //
-// Inside Desktop's shell an app opens in the same window (a `{dimosShell: 1, type: "open_app"}` postMessage, Desktop's
-// docs/apps.md); a page opened on its own under Desktop opens it in a new tab (`/?app=<id>`). Outside Desktop nothing
-// can be opened: `openApp` resolves to false and `emptyState` leaves app links out.
+// Desktop opens an app in the window the user used last (POST /gateways/desktop/ui/apps/{pkg}/open, which an app using
+// openApp declares under `uses: "@desktop-gateway"`); with no Desktop window open, in a new tab (`/?app=<id>`). Outside
+// Desktop nothing can be opened: `openApp` resolves to false and `emptyState` leaves app links out.
 
 /** Desktop's built-in views: always "installed". */
 export const BUILTIN_APPS = Object.freeze({
@@ -36,13 +36,9 @@ export function underDesktop() {
     }
 }
 
-/** True when this page is in an iframe of Desktop's shell (same origin, so it can hear the shell's messages). */
+/** Deprecated: a page no longer looks at the window around it (it asks Desktop through endpoints); the same as underDesktop(). */
 export function inDesktopShell() {
-    try {
-        return underDesktop() && parent !== globalThis && parent.location.origin === location.origin
-    } catch {
-        return false
-    }
+    return underDesktop()
 }
 
 let appsCache = null
@@ -124,9 +120,22 @@ export async function openApp(id, params = {}) {
         }
         path = link.size ? `?${link}` : null
     }
-    if (inDesktopShell()) {
-        parent.postMessage({ dimosShell: 1, type: "open_app", app, path }, location.origin)
-        return true
+    // Desktop opens it in the window the user used last (this one, when they clicked here): POST ui/apps/{pkg}/open,
+    // which the app declares under `uses: "@desktop-gateway"`; with no Desktop window open, a new tab instead
+    try {
+        const response = await fetch(
+            new URL(`/gateways/desktop/ui/apps/${encodeURIComponent(app)}/open`, location.href),
+            {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify(path == null ? {} : { path }),
+            },
+        )
+        if (response.ok) {
+            return true
+        }
+    } catch {
+        // no Desktop answering: a tab of its own
     }
     const url = new URL("/", location.href)
     url.searchParams.set("app", app)
