@@ -1,8 +1,10 @@
 # the app's contract with Desktop: https://github.com/jeff-hykin/dimos-desktop-mirror/blob/main/docs/create-apps/index.md
 title: Example (Rust)
 version: "0.3.0"
-spec-version: v1.5
+spec-version: v1.10
 uses:
+    "@css":
+        - --dim-inset-bottom
     "@dimos-gateway":
         - GET /active
         - GET /msgs.js
